@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>programmed-wall / Benjamin Micallef</title>
+<meta name="description" content="A brick wall as a procedure a robot can execute: paint a field, every brick turns to it under a bearing rule, and a robot lays the wall course by course. An homage to Gramazio Kohler's Programmed Wall (ETH Zurich, 2006).">
+<link rel="stylesheet" href="./style.css">
+<style>figure.demo .stage { max-height: none; cursor: crosshair; } figure.demo .stage svg { display: block; width: 100%; height: auto; }</style>
+</head>
+<body>
+<main>
+  <header class="site">
+    <h1>programmed-wall</h1>
+    <p class="meta">a brick wall as a procedure a robot can execute / premise after Gramazio Kohler, <em>Programmed Wall</em>, ETH Zurich, 2006 / an homage in software, not a reconstruction / <a href="https://github.com/bamicallef35-netizen/programmed-wall">source</a> / <a href="https://benmicallef-site.vercel.app/">benmicallef</a></p>
+  </header>
+
+  <figure class="demo">
+    <div class="stage" id="stage" aria-label="an elevation and plan of a brick wall; paint on the elevation to turn the bricks"></div>
+    <div class="controls">
+      <div class="group">
+        <button id="play" aria-pressed="false">play</button>
+        <button id="rewind" aria-pressed="false">rewind</button>
+      </div>
+      <div class="group" id="brush">
+        <span class="lbl">paint</span>
+        <button data-v="1" aria-pressed="true">turn +</button>
+        <button data-v="-1" aria-pressed="false">turn −</button>
+        <button data-v="0" aria-pressed="false">straight</button>
+        <button data-v="nan" aria-pressed="false">erase</button>
+        <button id="clear" aria-pressed="false">clear all</button>
+      </div>
+      <div class="group">
+        <span class="lbl">seed</span>
+        <input type="number" id="seed" value="1" min="1" step="1">
+        <button id="newseed" aria-pressed="false">new seed</button>
+      </div>
+      <div class="group">
+        <button id="count" aria-pressed="false">bricks 10 × 12</button>
+      </div>
+      <div class="group">
+        <button id="sheet" aria-pressed="false">export sheet</button>
+        <button id="json" aria-pressed="false">export JSON</button>
+        <button id="krl" aria-pressed="false">export KRL sketch</button>
+      </div>
+    </div>
+    <div class="readout" id="readout">
+      <span class="k">bricks</span> <span id="bricks">0</span>
+      &nbsp; <span class="k">laid</span> <span id="laid">0</span>
+      &nbsp; <span class="k">max rotation</span> <span id="maxrot">0</span><span class="k">°</span>
+      &nbsp; <span class="k">clamped</span> <span id="clamped">0</span>
+      &nbsp; <span class="k">travel</span> <span id="travel">0</span> <span class="k">m</span>
+      &nbsp; <span class="k">travel height</span> <span id="travelz">0</span> <span class="k">mm</span>
+      <br>
+      <span class="k">bearing, bricks above ground, by tenths of the footprint</span> <span id="hist"></span>
+    </div>
+    <figcaption>elevation above, plan of the top course below. each brick is a rectangle; the tick in it tilts by the brick's rotation about its vertical axis (blue when turned). drag on the elevation to paint the field that asks for rotation; where nothing is painted, a seeded noise asks instead. the generator clamps any rotation that would leave a brick with less than half its footprint on the course below, or would leave a slot above it unbuildable. play runs the robot: the blue square is the tool, the faint lines its path, rising with the wall. the exports are a drawing, a JSON record and an untested KRL sketch.</figcaption>
+  </figure>
+
+  <section class="text">
+    <p>A wall is a procedure. Each brick's rotation and offset are read from a field over the elevation: a seeded noise, or whatever is painted here. The generator lays the wall course by course in stretcher bond, and before it accepts a pose it checks a support rule: the brick must rest on the course below with at least half its footprint, computed as the overlap of its plan with the bricks beneath it, and it must not turn so far that a straight brick at either slot above it would lose that bearing. A pose that fails is walked back toward straight until it passes. That is what makes every wall buildable, whatever is painted: no brick is ever left out.</p>
+    <p>The robot sequence is the same wall as a list of moves: course by course, sweeping left to right then right to left, each brick picked from a feed station and placed from above. The travel height is not assumed; it is computed at every placement from the bricks already laid, so the carried brick clears the highest of them by a stated clearance. The measures are the total travel of the tool, the brick count, the largest rotation and a histogram of bearing.</p>
+    <h2>what Gramazio Kohler did, and what this is not</h2>
+    <p>Programmed Wall (ETH Zurich, 2006) was a series of walls laid by an industrial robot in which each brick's rotation followed a rule written in code, and the Gantenbein winery façade (with Bearth &amp; Deplazes, Fläsch, 2006) carried the same method to a building: 20,000 bricks, each turned so that the façade reads as an image and lets light through between them. None of their geometry, their rules or their code is reproduced here; the field, the bearing rule, the lookahead, the sequence and the drawing are mine. No robot exists behind this page. The KRL export is a sketch in the style of a robot program, marked as untested, not a program that ran.</p>
+    <p class="meta">deterministic tests under node --test / zero dependencies / MIT / <a href="https://github.com/bamicallef35-netizen/programmed-wall">README and sources</a></p>
+  </section>
+</main>
+
+<script type="module">
+import { build, dimensions, noiseField, bitmapField, toJSON, toKRL, defaultParams } from "./wall.js";
+import { wallSheet, layout } from "./sheet.js";
+
+const stage = document.getElementById("stage");
+const ui = {};
+for (const id of ["bricks", "laid", "maxrot", "clamped", "travel", "travelz", "hist"]) ui[id] = document.getElementById(id);
+const SIZES = [[6, 8], [10, 12], [16, 16]];
+let seed = 1, sizeIx = 1, state = null, paint = null, dirty = true, brush = 1;
+let playing = false, wpIx = 0, segT = 0, laid = 0, robot = null;
+const SPEED = 60; // mm of tool travel per animation frame
+
+function params() {
+  const [bricksPerCourse, courses] = SIZES[sizeIx];
+  return { seed, bricksPerCourse, courses };
+}
+function makePaint() {
+  const [n, c] = SIZES[sizeIx];
+  const cols = n * 2, rows = c;
+  const old = paint;
+  paint = { cols, rows, cells: new Float32Array(cols * rows).fill(NaN) };
+  if (old && old.cols === cols && old.rows === rows) paint.cells.set(old.cells);
+}
+function rebuild() {
+  const p = params(), d = dimensions(p);
+  const noise = noiseField(seed, { cell: defaultParams().fieldCell });
+  state = build({ ...p, field: bitmapField(paint.cells, paint.cols, paint.rows, d.length, d.height, noise) });
+  dirty = true;
+}
+function rewind() { playing = false; wpIx = 0; segT = 0; laid = 0; robot = null; setPlay(); dirty = true; }
+function setPlay() { const b = document.getElementById("play"); b.setAttribute("aria-pressed", String(playing)); b.textContent = playing ? "pause" : "play"; }
+function draw() {
+  const wps = state.sequence.waypoints;
+  const opts = { block: false, paint, laid: robot ? laid : state.bricks.length, robot, robotIndex: robot ? wpIx : undefined };
+  stage.innerHTML = wallSheet(state, opts);
+  const m = state.measures;
+  ui.bricks.textContent = m.bricks; ui.laid.textContent = robot ? laid : m.bricks;
+  ui.maxrot.textContent = m.maxRotation.toFixed(1); ui.clamped.textContent = m.clamped;
+  ui.travel.textContent = (m.travel / 1000).toFixed(1);
+  const w = wps[Math.min(wpIx, wps.length - 1)];
+  ui.travelz.textContent = robot && w.travelZ !== null ? w.travelZ.toFixed(0) : m.maxTravelZ.toFixed(0);
+  const hmax = Math.max(1, ...m.bearingHistogram);
+  ui.hist.innerHTML = m.bearingHistogram.map((n, i) => `<span class="k">${(i / 10).toFixed(1)}</span><span class="bar" style="width:40px"><i style="width:${(n / hmax * 100).toFixed(0)}%"></i></span>`).join("");
+  dirty = false;
+}
+function frame() {
+  if (playing) {
+    const wps = state.sequence.waypoints;
+    let budget = SPEED;
+    while (budget > 0 && wpIx < wps.length - 1) {
+      const a = wps[wpIx], b = wps[wpIx + 1];
+      const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const remain = len * (1 - segT);
+      if (remain <= budget) { budget -= remain; wpIx++; segT = 0; if (wps[wpIx].kind === "place") laid++; }
+      else { segT += budget / len; budget = 0; }
+    }
+    const a = wps[wpIx], b = wps[Math.min(wpIx + 1, wps.length - 1)];
+    robot = { x: a.x + (b.x - a.x) * segT, y: a.y + (b.y - a.y) * segT, z: a.z + (b.z - a.z) * segT };
+    if (wpIx >= wps.length - 1) { playing = false; setPlay(); }
+    dirty = true;
+  }
+  if (dirty) draw();
+  requestAnimationFrame(frame);
+}
+
+// painting: pointer on the elevation sets a coarse cell of the field
+let painting = false;
+function cellAt(ev) {
+  const svg = stage.querySelector("svg"); if (!svg) return null;
+  const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+  const sx = (ev.clientX - r.left) / r.width * vb.width, sy = (ev.clientY - r.top) / r.height * vb.height;
+  const lay = layout(state);
+  const x = lay.xmin + (sx - lay.ex) / lay.scale, z = (lay.ey + lay.eh - sy) / lay.scale;
+  if (x < 0 || x > state.length || z < 0 || z > state.height) return null;
+  return { i: Math.min(paint.cols - 1, Math.floor(x / state.length * paint.cols)), j: Math.min(paint.rows - 1, Math.floor(z / state.height * paint.rows)) };
+}
+function paintAt(ev) {
+  const c = cellAt(ev); if (!c) return;
+  const k = c.j * paint.cols + c.i;
+  if (paint.cells[k] === brush || (Number.isNaN(brush) && Number.isNaN(paint.cells[k]))) return;
+  paint.cells[k] = brush;
+  rebuild(); rewind();
+}
+stage.addEventListener("pointerdown", (ev) => { painting = true; stage.setPointerCapture(ev.pointerId); paintAt(ev); });
+stage.addEventListener("pointermove", (ev) => { if (painting) paintAt(ev); });
+stage.addEventListener("pointerup", () => { painting = false; });
+stage.addEventListener("pointercancel", () => { painting = false; });
+document.getElementById("brush").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b || !b.dataset.v) return;
+  brush = b.dataset.v === "nan" ? NaN : Number(b.dataset.v);
+  e.currentTarget.querySelectorAll("button[data-v]").forEach((c) => c.setAttribute("aria-pressed", String(c === b)));
+});
+document.getElementById("clear").addEventListener("click", () => { paint.cells.fill(NaN); rebuild(); rewind(); });
+document.getElementById("play").addEventListener("click", () => { if (!robot) { wpIx = 0; segT = 0; laid = 0; } playing = !playing; setPlay(); });
+document.getElementById("rewind").addEventListener("click", rewind);
+const seedInput = document.getElementById("seed");
+seedInput.addEventListener("change", () => { seed = Math.max(1, parseInt(seedInput.value) || 1); rebuild(); rewind(); });
+document.getElementById("newseed").addEventListener("click", () => { seed = (seed % 9999) + 1; seedInput.value = seed; rebuild(); rewind(); });
+document.getElementById("count").addEventListener("click", (e) => {
+  sizeIx = (sizeIx + 1) % SIZES.length; makePaint();
+  e.currentTarget.textContent = `bricks ${SIZES[sizeIx][0]} × ${SIZES[sizeIx][1]}`;
+  rebuild(); rewind();
+});
+function download(name, blob) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+document.getElementById("sheet").addEventListener("click", () => download(`programmed-wall-seed${seed}.svg`, new Blob([wallSheet(state, { paint })], { type: "image/svg+xml" })));
+document.getElementById("json").addEventListener("click", () => download(`programmed-wall-seed${seed}.json`, new Blob([toJSON(state)], { type: "application/json" })));
+document.getElementById("krl").addEventListener("click", () => download(`programmed-wall-seed${seed}-UNTESTED-SKETCH.src`, new Blob([toKRL(state)], { type: "text/plain" })));
+makePaint(); rebuild(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
